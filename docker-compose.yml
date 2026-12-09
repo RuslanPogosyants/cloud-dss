@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cloud_dss}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cloud_dss}
+      POSTGRES_DB: ${POSTGRES_DB:-cloud_dss}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cloud_dss} -d ${POSTGRES_DB:-cloud_dss}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cloud_dss}:${POSTGRES_PASSWORD:-cloud_dss}@postgres:5432/${POSTGRES_DB:-cloud_dss}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-in-production-min-32-chars-cloud-dss}
+      JWT_TTL_HOURS: ${JWT_TTL_HOURS:-24}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      SEED_DEMO_USERS: ${SEED_DEMO_USERS:-true}
+      DEMO_ANALYST_EMAIL: ${DEMO_ANALYST_EMAIL:-analyst@cloud-dss.local}
+      DEMO_ANALYST_PASSWORD: ${DEMO_ANALYST_PASSWORD:-AnalystPassword123!}
+      DEMO_ADMIN_EMAIL: ${DEMO_ADMIN_EMAIL:-admin@cloud-dss.local}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-AdminPassword123!}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command:
+      - /bin/sh
+      - -c
+      - "alembic upgrade head && python -m cloud_dss.entrypoints.seed && exec uvicorn cloud_dss.entrypoints.api.app:create_app --factory --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; resp = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); assert resp.status == 200",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cloud_dss}:${POSTGRES_PASSWORD:-cloud_dss}@postgres:5432/${POSTGRES_DB:-cloud_dss}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-in-production-min-32-chars-cloud-dss}
+      WORKER_HEARTBEAT_PATH: /tmp/worker.heartbeat
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "cloud_dss.entrypoints.worker"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, time; st = os.stat('/tmp/worker.heartbeat'); assert time.time() - st.st_mtime < 15",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres_data:
+  redis_data:
