@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cloud-DSS — Подбор облачной инфраструктуры</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23ffffff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/vendor/plotly.min.js" defer></script>
+  <script src="/static/charts.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Cloud-DSS</span>
+        <span class="brand-tag">СППР</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Навигация">
+        <button type="button" class="nav-tab active" data-tab="optimize">Подбор</button>
+        <button type="button" class="nav-tab" data-tab="catalog">Каталог</button>
+        <button type="button" class="nav-tab" data-tab="scenarios">Сценарии</button>
+        <button type="button" class="nav-tab" data-tab="system">События и система</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span id="sse-indicator" class="status-dot-wrap" title="Статус live-обновлений SSE">
+          <span class="status-dot dot-off" id="sse-dot"></span>
+          <span id="sse-label">Офлайн</span>
+        </span>
+        <button type="button" id="btn-account-tab" class="account-btn" data-tab="profile">
+          <span id="user-badge">Войти</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <main class="page">
+    <section id="tab-optimize" class="tab-panel active">
+      <div class="workbench">
+        <aside class="workbench-sidebar">
+          <div class="panel">
+            <div class="section-head">
+              <h2>1. Шаблон задачи</h2>
+              <span class="hint-text">Выберите профиль нагрузки</span>
+            </div>
+            <div class="preset-grid" id="preset-buttons"></div>
+          </div>
+
+          <div class="panel">
+            <div class="section-head">
+              <h2>2. Цели и приоритеты</h2>
+              <span id="weights-summary" class="hint-text">Сумма весов: 100%</span>
+            </div>
+
+            <div class="compact-row">
+              <label class="field-label" for="sc-title">Название сценария</label>
+              <input id="sc-title" type="text" value="Новый сценарий" placeholder="Например: Кластер для платежей" />
+            </div>
+
+            <div id="goals-list" class="goals-list"></div>
+          </div>
+
+          <details class="panel accordion" id="accordion-constraints">
+            <summary class="accordion-summary">
+              <span>3. Жёсткие ограничения</span>
+              <span id="constraints-summary-badge" class="micro-badge">Настроить</span>
+            </summary>
+            <div class="accordion-body">
+              <p class="section-note">Конфигурации, нарушающие эти пороги, полностью исключаются из расчёта.</p>
+              <div class="mini-grid-2">
+                <div class="field">
+                  <label for="hc-max-cost">Бюджет до (₽/мес)</label>
+                  <input id="hc-max-cost" type="number" step="any" min="1" placeholder="Без лимита" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-sla">SLA не ниже (%)</label>
+                  <input id="hc-min-sla" type="number" step="any" min="90" max="99.999" placeholder="99.90" />
+                  <small id="hc-min-sla-hint" class="field-hint"></small>
+                </div>
+                <div class="field">
+                  <label for="hc-min-vcpu">Мин. vCPU</label>
+                  <input id="hc-min-vcpu" type="number" step="1" min="0" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-ram">Мин. RAM (ГБ)</label>
+                  <input id="hc-min-ram" type="number" step="1" min="0" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-nvme">Мин. NVMe (ГБ)</label>
+                  <input id="hc-min-nvme" type="number" step="1" min="0" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-max-latency">Задержка до (мс)</label>
+                  <input id="hc-max-latency" type="number" step="any" min="0.1" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-network">Сеть от (Гбит/с)</label>
+                  <input id="hc-min-network" type="number" step="any" min="0" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-security">ИБ от (1..10)</label>
+                  <input id="hc-min-security" type="number" step="1" min="1" max="10" placeholder="—" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-nodes">Мин. нод</label>
+                  <input id="hc-min-nodes" type="number" step="1" min="1" max="100" value="2" />
+                </div>
+                <div class="field">
+                  <label for="hc-max-nodes">Макс. нод</label>
+                  <input id="hc-max-nodes" type="number" step="1" min="1" max="100" value="8" />
+                </div>
+                <div class="field">
+                  <label for="hc-min-providers">Мин. провайдеров</label>
+                  <input id="hc-min-providers" type="number" step="1" min="1" max="10" value="1" />
+                </div>
+                <div class="field">
+                  <label for="hc-regions">Регионы</label>
+                  <input id="hc-regions" type="text" placeholder="Все регионы" />
+                </div>
+              </div>
+              <div class="check-stack">
+                <label class="check-item">
+                  <input id="hc-fz152" type="checkbox" />
+                  <span>Обязательное соответствие ФЗ-152</span>
+                </label>
+                <label class="check-item">
+                  <input id="hc-ha" type="checkbox" checked />
+                  <span>Отказоустойчивость HA (минимум 2 ноды)</span>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <details class="panel accordion" id="accordion-solver">
+            <summary class="accordion-summary">
+              <span>4. Метод оптимизации</span>
+              <span id="solver-summary-badge" class="micro-badge">Chebyshev · α=0.0</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="field">
+                <label for="opt-mode">Режим расчёта</label>
+                <select id="opt-mode">
+                  <option value="cluster_synthesis">Синтез кластера (несколько нод, MILP)</option>
+                  <option value="discrete_selection">Выбор одного тарифа + рейтинг каталога</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-normalization">Нормализация критериев</label>
+                <select id="opt-normalization">
+                  <option value="payoff_table">Payoff Table (очищенные Ideal / Nadir)</option>
+                  <option value="percentage_target">Процентная от цели (Papathanasiou &amp; Ploskas)</option>
+                  <option value="catalog_range">По размаху каталога</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-alpha">
+                  Баланс Romero α: <strong id="opt-alpha-val">0.00</strong>
+                </label>
+                <input id="opt-alpha" type="range" min="0" max="1" step="0.05" value="0" />
+                <div class="range-scale">
+                  <span>0 — баланс (Chebyshev)</span>
+                  <span>1 — сумма (Weighted)</span>
+                </div>
+              </div>
+              <label class="check-item">
+                <input id="opt-pareto" type="checkbox" checked />
+                <span>3-фазное восстановление Парето (при α = 0)</span>
+              </label>
+              <div class="field">
+                <label for="sc-description">Заметка к сценарию</label>
+                <input id="sc-description" type="text" value="" placeholder="Опциональное описание" />
+              </div>
+            </div>
+          </details>
+
+          <div class="sidebar-cta">
+            <button type="button" id="btn-run-optimize" class="btn btn-primary btn-block">
+              Подобрать инфраструктуру
+            </button>
+            <button type="button" id="btn-save-scenario" class="btn btn-ghost">Сохранить</button>
+          </div>
+          <div id="active-scenario-meta" class="sidebar-footnote"></div>
+        </aside>
+
+        <div class="workbench-main">
+          <div id="results-empty-state" class="panel welcome-canvas">
+            <h1>Параметры подбора инфраструктуры</h1>
+            <p class="welcome-lead">
+              Задайте целевые значения, приоритеты и ограничения слева, затем запустите расчёт. Решатель подберёт конфигурацию по 8 критериям методом чебышёвского целевого программирования (Pyomo + HiGHS).
+            </p>
+
+            <div id="guest-quickstart" class="quickstart-box hidden">
+              <div>
+                <strong>Для запуска расчёта нужна авторизация.</strong>
+                <span>Можно войти под демо-аккаунтом:</span>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-quick-analyst" class="btn btn-primary btn-sm">Войти как Аналитик</button>
+                <button type="button" id="btn-quick-admin" class="btn btn-secondary btn-sm">Войти как Админ</button>
+                <button type="button" id="btn-go-login" class="btn btn-ghost btn-sm">Свой аккаунт</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="results-section" class="hidden">
+            <div class="panel verdict-card">
+              <div class="verdict-top">
+                <div>
+                  <div class="verdict-badges">
+                    <span id="result-status-badge" class="tag tag-success">Оптимально</span>
+                    <span id="analytics-status-pill" class="tag tag-neutral">Фоновая аналитика...</span>
+                    <span id="pareto-tag" class="tag tag-accent hidden">Парето восстановлено</span>
+                  </div>
+                  <h2 id="verdict-headline" class="verdict-title">Оптимальная конфигурация найдена</h2>
+                  <p id="verdict-explanation" class="section-note"></p>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btn-export-lp" class="btn btn-secondary btn-sm">Скачать .lp</button>
+                  <button type="button" id="btn-export-json" class="btn btn-secondary btn-sm">Экспорт JSON</button>
+                </div>
+              </div>
+
+              <div id="kpi-grid" class="metrics-strip"></div>
+              <div id="warnings-box" class="notice notice-warn hidden"></div>
+              <div id="pareto-banner" class="notice notice-ok hidden"></div>
+
+              <div id="infeasible-panel" class="infeasible-box hidden">
+                <h3>Не удалось совместить все жёсткие ограничения</h3>
+                <p id="infeasible-summary"></p>
+                <div id="infeasible-loading" class="loading-text hidden">
+                  Ищем минимальное ослабление ограничений в воркере...
+                </div>
+                <ul id="infeasible-suggestions" class="suggestions-list"></ul>
+                <button type="button" id="btn-apply-relaxation" class="btn btn-primary hidden">
+                  Применить ослабление и пересчитать
+                </button>
+              </div>
+
+              <div id="cluster-result-block" class="result-subblock hidden">
+                <div class="subblock-head">
+                  <h3>Состав кластера</h3>
+                  <span id="result-subtitle" class="mono-muted"></span>
+                </div>
+                <div class="table-wrap">
+                  <table class="clean-table">
+                    <thead>
+                      <tr>
+                        <th>Провайдер</th>
+                        <th>Конфигурация</th>
+                        <th>Регион</th>
+                        <th class="num">Нод</th>
+                        <th class="num">За ноду</th>
+                        <th class="num">Итого / мес</th>
+                      </tr>
+                    </thead>
+                    <tbody id="selected-nodes-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div id="ranking-result-block" class="result-subblock hidden">
+                <div class="subblock-head">
+                  <h3>Рейтинг допустимых тарифов</h3>
+                  <span class="hint-text">Отсортировано по λ* и Парето-достижению</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="clean-table compact">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Провайдер</th>
+                        <th>Конфигурация</th>
+                        <th>Регион</th>
+                        <th class="num">λ*</th>
+                        <th class="num">∑ z<sub>k</sub></th>
+                        <th class="num">₽/мес</th>
+                        <th>Парето</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ranking-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div id="charts-section" class="charts-grid">
+              <div class="panel chart-panel">
+                <div class="chart-head">
+                  <div>
+                    <h3>Отклонения от целей (z<sub>k</sub>)</h3>
+                    <p class="chart-caption">Красным выделены критерии на границе λ*</p>
+                  </div>
+                </div>
+                <div id="chart-deviations" class="chart-box"></div>
+              </div>
+
+              <div class="panel chart-panel">
+                <div class="chart-head">
+                  <div>
+                    <h3>Сравнение целей и факта</h3>
+                    <p class="chart-caption">100% — точное попадание в цель</p>
+                  </div>
+                </div>
+                <div id="chart-radar" class="chart-box"></div>
+              </div>
+
+              <div class="panel chart-panel">
+                <div class="chart-head">
+                  <div>
+                    <h3>Кривая компромисса Romero (α)</h3>
+                    <p class="chart-caption">Переход от баланса (α=0) к сумме (α=1)</p>
+                  </div>
+                  <span id="romero-loading" class="tag tag-neutral hidden">Расчёт...</span>
+                </div>
+                <div id="chart-romero" class="chart-box"></div>
+              </div>
+
+              <div class="panel chart-panel">
+                <div class="chart-head">
+                  <div>
+                    <h3>Устойчивость к весам (±20%)</h3>
+                    <p class="chart-caption">Как меняется λ* при сдвиге приоритетов</p>
+                  </div>
+                  <span id="sensitivity-loading" class="tag tag-neutral hidden">Расчёт...</span>
+                </div>
+                <div id="chart-sensitivity" class="chart-box"></div>
+              </div>
+            </div>
+
+            <div id="benchmark-card" class="panel">
+              <div class="subblock-head">
+                <div>
+                  <h3>Сравнение трёх методов целевого программирования</h3>
+                  <p class="chart-caption">Автоматический пересчёт в фоновом воркере на одной Payoff Table</p>
+                </div>
+                <span id="benchmark-loading" class="tag tag-neutral hidden">Расчёт...</span>
+              </div>
+              <div class="table-wrap">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>Метод</th>
+                      <th class="num">α</th>
+                      <th class="num">Макс. откл. λ*</th>
+                      <th class="num">Среднее z̄</th>
+                      <th class="num">Стоимость / мес</th>
+                      <th class="num">Нод</th>
+                      <th>Парето</th>
+                    </tr>
+                  </thead>
+                  <tbody id="benchmark-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-catalog" class="tab-panel">
+      <div class="panel">
+        <div class="page-head">
+          <div>
+            <h2>Каталог облачных серверов</h2>
+            <p class="section-note">Выберите до 3 тарифов для сравнения или отфильтруйте Парето-эффективные конфигурации.</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-compare-servers" class="btn btn-secondary btn-sm" disabled>Сравнить (0)</button>
+            <button type="button" id="btn-open-add-server" class="btn btn-primary btn-sm admin-only hidden">+ Добавить сервер</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <select id="cat-filter-provider">
+            <option value="">Все провайдеры</option>
+          </select>
+          <select id="cat-filter-region">
+            <option value="">Все регионы</option>
+          </select>
+          <input id="cat-filter-search" type="text" placeholder="Поиск по названию или провайдеру..." />
+          <label class="check-item">
+            <input id="cat-filter-fz152" type="checkbox" />
+            <span>ФЗ-152</span>
+          </label>
+          <label class="check-item">
+            <input id="cat-filter-pareto" type="checkbox" />
+            <span>Только Парето-эффективные</span>
+          </label>
+          <span id="catalog-count" class="toolbar-meta"></span>
+        </div>
+
+        <div id="admin-server-form-wrap" class="inset-box hidden">
+          <h3 id="admin-server-form-title">Добавить сервер</h3>
+          <form id="admin-server-form" class="mini-grid-4">
+            <input type="hidden" id="srv-edit-id" value="" />
+            <div class="field"><label for="srv-provider">Провайдер</label><input id="srv-provider" required /></div>
+            <div class="field"><label for="srv-name">Название</label><input id="srv-name" required /></div>
+            <div class="field"><label for="srv-region">Регион</label><input id="srv-region" required value="ru-msk" /></div>
+            <div class="field"><label for="srv-cost">Цена (₽/мес)</label><input id="srv-cost" type="number" step="any" min="1" required /></div>
+            <div class="field"><label for="srv-vcpu">vCPU</label><input id="srv-vcpu" type="number" step="1" min="1" required /></div>
+            <div class="field"><label for="srv-ram">RAM (ГБ)</label><input id="srv-ram" type="number" step="1" min="1" required /></div>
+            <div class="field"><label for="srv-nvme">NVMe (ГБ)</label><input id="srv-nvme" type="number" step="1" min="1" required /></div>
+            <div class="field"><label for="srv-sla">SLA (%)</label><input id="srv-sla" type="number" step="any" min="90" max="99.999" required value="99.95" /></div>
+            <div class="field"><label for="srv-latency">Задержка (мс)</label><input id="srv-latency" type="number" step="any" min="0.1" required value="10" /></div>
+            <div class="field"><label for="srv-network">Сеть (Гбит/с)</label><input id="srv-network" type="number" step="any" min="0.1" required value="10" /></div>
+            <div class="field"><label for="srv-security">Безопасность (1..10)</label><input id="srv-security" type="number" step="1" min="1" max="10" required value="8" /></div>
+            <div class="field field-end">
+              <label class="check-item"><input id="srv-fz152" type="checkbox" checked /><span>ФЗ-152</span></label>
+            </div>
+            <div class="btn-row full-span">
+              <button type="submit" class="btn btn-primary btn-sm">Сохранить</button>
+              <button type="button" id="btn-cancel-server-form" class="btn btn-ghost btn-sm">Отмена</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="server-compare-panel" class="inset-box hidden">
+          <div class="subblock-head">
+            <h3>Сравнение выбранных конфигураций</h3>
+            <button type="button" id="btn-close-compare" class="btn btn-ghost btn-sm">Закрыть</button>
+          </div>
+          <div class="table-wrap" id="server-compare-table-wrap"></div>
+        </div>
+
+        <div id="catalog-empty" class="empty-box hidden">
+          По выбранным фильтрам ничего не найдено. Сбросьте фильтры, чтобы увидеть все тарифы.
+        </div>
+
+        <div class="table-wrap" id="catalog-table-wrap">
+          <table class="clean-table compact">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Провайдер</th>
+                <th>Конфигурация</th>
+                <th>Регион</th>
+                <th>ФЗ-152</th>
+                <th class="num">₽/мес</th>
+                <th class="num">vCPU</th>
+                <th class="num">RAM</th>
+                <th class="num">NVMe</th>
+                <th class="num">SLA</th>
+                <th class="num">Задерж.</th>
+                <th class="num">Сеть</th>
+                <th class="num">ИБ</th>
+                <th>Статус</th>
+                <th class="admin-only hidden">Управление</th>
+              </tr>
+            </thead>
+            <tbody id="catalog-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-scenarios" class="tab-panel">
+      <div class="panel">
+        <div class="page-head">
+          <div>
+            <h2>Мои сценарии и история расчётов</h2>
+            <p class="section-note">Если администратор изменит цену или архивирует сервер из вашего кластера, сценарий автоматически получит пометку «Устарело».</p>
+          </div>
+          <button type="button" id="btn-refresh-scenarios" class="btn btn-secondary btn-sm">Обновить</button>
+        </div>
+
+        <div id="scenarios-guest" class="empty-box hidden">
+          Войдите в аккаунт, чтобы сохранять и просматривать историю своих сценариев.
+        </div>
+
+        <div id="scenarios-empty" class="empty-box hidden">
+          У вас пока нет сохранённых сценариев. Перейдите во вкладку «Подбор», выберите шаблон и запустите первый расчёт.
+        </div>
+
+        <div id="scenarios-list" class="scenarios-grid"></div>
+      </div>
+    </section>
+
+    <section id="tab-system" class="tab-panel">
+      <div class="panel">
+        <div class="page-head">
+          <div>
+            <h2>Событийная архитектура и телеметрия</h2>
+            <p class="section-note">Transactional Outbox (PostgreSQL) → Redis Streams → Async Worker → Cache / Live SSE.</p>
+          </div>
+          <div class="btn-row">
+            <input id="sys-corr-filter" type="text" class="narrow-input" placeholder="Фильтр correlation_id..." />
+            <button type="button" id="btn-refresh-system" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div id="system-guest" class="empty-box hidden">
+          Войдите в аккаунт для просмотра метрик Outbox, Redis Streams, Cache и ленты событий.
+        </div>
+
+        <div id="system-content" class="hidden">
+          <div id="system-kpi-grid" class="metrics-strip"></div>
+
+          <div class="result-subblock">
+            <div class="subblock-head">
+              <h3>Лента доменных событий (Event Log)</h3>
+              <span class="hint-text">Кликните по correlation_id, чтобы отфильтровать причинную цепочку</span>
+            </div>
+            <div class="table-wrap">
+              <table class="clean-table compact">
+                <thead>
+                  <tr>
+                    <th>Seq</th>
+                    <th>Событие</th>
+                    <th>Агрегат</th>
+                    <th>Статус</th>
+                    <th>Correlation ID</th>
+                    <th>Causation ID</th>
+                    <th>Время</th>
+                  </tr>
+                </thead>
+                <tbody id="system-events-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-profile" class="tab-panel">
+      <div id="auth-forms-view" class="auth-layout">
+        <div class="panel">
+          <h2>Вход</h2>
+          <p class="section-note">Войдите по email или используйте готовые демо-аккаунты для тестирования ролей.</p>
+
+          <div class="demo-box">
+            <span class="field-label">Быстрый демо-вход</span>
+            <div class="btn-row">
+              <button type="button" id="btn-demo-analyst" class="btn btn-secondary btn-sm">Аналитик (analyst)</button>
+              <button type="button" id="btn-demo-admin" class="btn btn-secondary btn-sm">Администратор (admin)</button>
+            </div>
+          </div>
+
+          <form id="login-form" class="form-stack">
+            <div class="field">
+              <label for="login-email">Email</label>
+              <input id="login-email" type="email" required placeholder="analyst@cloud-dss.local" />
+            </div>
+            <div class="field">
+              <label for="login-password">Пароль</label>
+              <input id="login-password" type="password" required placeholder="••••••••" />
+            </div>
+            <button type="submit" class="btn btn-primary">Войти</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <h2>Регистрация</h2>
+          <p class="section-note">Создайте личный аккаунт аналитика для хранения сценариев и расчётов.</p>
+          <form id="register-form" class="form-stack">
+            <div class="field">
+              <label for="reg-name">Имя и фамилия</label>
+              <input id="reg-name" type="text" required placeholder="Иван Петров" />
+            </div>
+            <div class="field">
+              <label for="reg-email">Email</label>
+              <input id="reg-email" type="email" required placeholder="user@example.com" />
+            </div>
+            <div class="field">
+              <label for="reg-password">Пароль (от 8 символов)</label>
+              <input id="reg-password" type="password" required minlength="8" placeholder="Минимум 8 символов" />
+            </div>
+            <button type="submit" class="btn btn-secondary">Создать аккаунт</button>
+          </form>
+        </div>
+      </div>
+
+      <div id="profile-view" class="panel profile-panel hidden">
+        <div class="page-head">
+          <div>
+            <h2>Настройки аккаунта</h2>
+            <p id="profile-email-role" class="section-note"></p>
+          </div>
+          <button type="button" id="btn-logout" class="btn btn-danger-ghost btn-sm">Выйти из аккаунта</button>
+        </div>
+
+        <form id="profile-form" class="mini-grid-2">
+          <div class="field full-span">
+            <label for="prof-name">Отображаемое имя</label>
+            <input id="prof-name" type="text" required />
+          </div>
+          <div class="field">
+            <label for="prof-norm">Нормализация по умолчанию</label>
+            <select id="prof-norm">
+              <option value="payoff_table">Payoff Table (Ideal / Nadir)</option>
+              <option value="percentage_target">Процентная от цели</option>
+              <option value="catalog_range">По размаху каталога</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="prof-mode">Режим расчёта по умолчанию</label>
+            <select id="prof-mode">
+              <option value="cluster_synthesis">Синтез кластера (MILP)</option>
+              <option value="discrete_selection">Выбор одного тарифа</option>
+            </select>
+          </div>
+          <div class="btn-row full-span">
+            <button type="submit" class="btn btn-primary btn-sm">Сохранить профиль</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
