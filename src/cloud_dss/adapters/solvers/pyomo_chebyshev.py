@@ -511,7 +511,8 @@ class PyomoChebyshevSolver:
                 model.cluster_con.add(model.y[s_key] == model.x[s_key])
             model.cluster_con.add(sum(model.x[s_key] for s_key in ctx.server_keys) == 1.0)
         else:
-            # Critical SDD rule: NO budget-clamping Big-M in elastic model; use domain ceiling MAX_CLUSTER_NODES
+            # В Phase-0 не режем Big-M по бюджету, иначе при слишком малом бюджете
+            # все сервера получат верхнюю границу 0 и упругая модель тоже станет несовместной
             for s_key in ctx.server_keys:
                 model.cluster_con.add(model.x[s_key] >= model.y[s_key])
                 model.cluster_con.add(model.x[s_key] <= MAX_CLUSTER_NODES * model.y[s_key])
@@ -522,6 +523,7 @@ class PyomoChebyshevSolver:
             model.cluster_con.add(total_nodes <= MAX_CLUSTER_NODES)
             slack_terms.append(model.e_nodes / max(float(hc.max_nodes), 1.0))
 
+        # Считаем число задействованных провайдеров и допускаем ослабление через e_prov
         for p_key in ctx.provider_keys:
             s_keys = ctx.provider_to_server_keys[p_key]
             model.cluster_con.add(model.zp[p_key] <= sum(model.y[s_key] for s_key in s_keys))
@@ -533,6 +535,7 @@ class PyomoChebyshevSolver:
 
         self._add_criterion_expressions(model, ctx)
         self._add_elastic_numeric_constraints(model, hc, slack_terms)
+        # Минимизируем сумму относительных нарушений всех числовых ограничений
         model.obj = pyo.Objective(expr=pyo.quicksum(slack_terms), sense=pyo.minimize)
         return model
 
@@ -635,11 +638,13 @@ class PyomoChebyshevSolver:
     ) -> None:
         model.cluster_con = pyo.ConstraintList()
         if is_discrete:
+            # Режим выбора одного сервера: сумма x_i равна 1, флаг y_i совпадает с x_i
             for s_key in ctx.server_keys:
                 model.cluster_con.add(model.x[s_key] <= 1.0)
                 model.cluster_con.add(model.y[s_key] == model.x[s_key])
             model.cluster_con.add(sum(model.x[s_key] for s_key in ctx.server_keys) == 1.0)
         else:
+            # Режим синтеза кластера: связываем число штук x_i и бинарный флаг y_i через Big-M
             for s_key in ctx.server_keys:
                 srv = ctx.key_to_server[s_key]
                 big_m = hc.max_nodes
@@ -653,6 +658,7 @@ class PyomoChebyshevSolver:
             model.cluster_con.add(total_nodes >= hc.min_nodes)
             model.cluster_con.add(total_nodes <= hc.max_nodes)
 
+        # Ограничение мультиоблачности: провайдер засчитывается, только если взят хотя бы один его сервер
         for p_key in ctx.provider_keys:
             s_keys = ctx.provider_to_server_keys[p_key]
             model.cluster_con.add(model.zp[p_key] <= sum(model.y[s_key] for s_key in s_keys))
@@ -664,10 +670,12 @@ class PyomoChebyshevSolver:
         sec_min = min(float(srv.specs.security_score) for srv in ctx.servers)
         sec_max = max(float(srv.specs.security_score) for srv in ctx.servers)
 
+        # Вспомогательные переменные для трех неаддитивных критериев (max задержки/простоя и min ИБ)
         model.lat_cluster = pyo.Var(bounds=(0.0, lat_max))
         model.down_cluster = pyo.Var(bounds=(0.0, down_max))
         model.sec_cluster = pyo.Var(bounds=(sec_min, sec_max))
 
+        # Линеаризация max и min через бинарный флаг y_i (при y_i = 0 неравенство не ограничивает кластер)
         model.nonadd_con = pyo.ConstraintList()
         for s_key in ctx.server_keys:
             srv = ctx.key_to_server[s_key]
@@ -678,6 +686,7 @@ class PyomoChebyshevSolver:
                 model.sec_cluster <= float(srv.specs.security_score) + sec_gap * (1.0 - model.y[s_key])
             )
 
+        # Собираем выражения всех 8 критериев: 5 суммируемых и 3 неаддитивных
         model.crit_expr = {
             CriterionKey.MONTHLY_COST_RUB: sum(
                 ctx.key_to_server[s].specs.monthly_cost_rub * model.x[s] for s in ctx.server_keys
@@ -724,6 +733,7 @@ class PyomoChebyshevSolver:
     ) -> pyo.ConcreteModel:
         model = self._build_base_model(problem, ctx, is_relaxed=is_relaxed)
         crit_names = [key.value for key in CriterionKey]
+        # Переменные отклонений (недобор dev_n, перебор dev_p) и потолок максимального штрафа lambda
         model.dev_n = pyo.Var(crit_names, domain=pyo.NonNegativeReals)
         model.dev_p = pyo.Var(crit_names, domain=pyo.NonNegativeReals)
         model.lam = pyo.Var(domain=pyo.NonNegativeReals)
@@ -734,20 +744,24 @@ class PyomoChebyshevSolver:
         model.r_expr = {}
         for goal in problem.goals:
             c_name = goal.criterion.value
+            # Балансовое уравнение цели: факт + недобор - перебор == целевое значение
             model.goal_con.add(
                 model.crit_expr[goal.criterion] + model.dev_n[c_name] - model.dev_p[c_name] == goal.target_value
             )
+            # Для критериев "<=" штрафуем перебор, для ">=" штрафуем недобор
             if goal.direction == GoalDirection.LE:
                 undesirable = model.dev_p[c_name]
                 desirable = model.dev_n[c_name]
             else:
                 undesirable = model.dev_n[c_name]
                 desirable = model.dev_p[c_name]
+            # Нормированный взвешенный штраф z_k и полезное перевыполнение r_k
             scale = goal_spec.weights[goal.criterion] / goal_spec.denominators[goal.criterion]
             z_k = scale * undesirable
             r_k = scale * desirable
             model.z_expr[goal.criterion] = z_k
             model.r_expr[goal.criterion] = r_k
+            # Чебышевское ограничение: каждый штраф не превышает общий потолок lambda
             model.minmax_con.add(z_k <= model.lam)
         return model
 
@@ -759,6 +773,7 @@ class PyomoChebyshevSolver:
     ) -> None:
         m = float(len(goal_spec.weights))
         avg_z = sum(model.z_expr[key] for key in CriterionKey) / m
+        # Целевая функция Extended GP: при alpha=0 чистый Чебышев, при alpha=1 взвешенная сумма
         model.obj = pyo.Objective(expr=(1.0 - alpha) * model.lam + alpha * avg_z, sense=pyo.minimize)
 
     def _solve_primary_milp(
@@ -796,6 +811,7 @@ class PyomoChebyshevSolver:
         lambda_star: float,
     ) -> dict[UUID, int]:
         model = self._build_gp_model(problem, ctx, goal_spec, is_relaxed=False)
+        # Фаза 2a: фиксируем найденный потолок lambda и минимизируем сумму всех остальных штрафов
         model.phase2a_cap = pyo.Constraint(expr=model.lam <= lambda_star + LEX_TOL)
         model.obj = pyo.Objective(
             expr=sum(model.z_expr[key] for key in CriterionKey),
@@ -816,14 +832,17 @@ class PyomoChebyshevSolver:
         model.phase2b_con.add(model.lam <= eval2a.lambda_value + LEX_TOL)
         dev_by_key = {dev.criterion: dev for dev in eval2a.deviations}
         for key in CriterionKey:
+            # Не даем ухудшить ни один персональный штраф z_k после Фазы 2a
             z_cap = dev_by_key[key].weighted_deviation
             model.phase2b_con.add(model.z_expr[key] <= z_cap + LEX_TOL)
             if z_cap > LEX_TOL:
+                # Если цель не достигнута, обнуляем желательное отклонение
                 desirable_var = (
                     model.dev_n[key.value] if CRITERION_DIRECTIONS[key] == GoalDirection.LE else model.dev_p[key.value]
                 )
                 model.phase2b_con.add(desirable_var == 0.0)
-        # Maximize sum(r_k - 2*z_k): strictly enforces n_k * p_k = 0 and tightens non-additive aux vars
+        # Фаза 2b: максимизируем сумму (r_k - 2 * z_k). Штраф -2 * z_k не дает решателю
+        # одновременно раздувать dev_n и dev_p и прижимает вспомогательные переменные к факту
         model.obj = pyo.Objective(
             expr=sum(model.r_expr[key] - 2.0 * model.z_expr[key] for key in CriterionKey),
             sense=pyo.maximize,
@@ -871,6 +890,7 @@ class PyomoChebyshevSolver:
 
         for primary_key in CriterionKey:
             is_min = CRITERION_DIRECTIONS[primary_key] == GoalDirection.LE
+            # Шаг 1: ищем идеальное значение для текущего критерия
             model1 = self._build_base_model(problem, ctx, is_relaxed=False)
             model1.obj = pyo.Objective(
                 expr=model1.crit_expr[primary_key],
@@ -882,6 +902,8 @@ class PyomoChebyshevSolver:
             counts1 = _extract_counts(model1, ctx)
             ideal_val = compute_cluster_criteria(counts1, catalog_by_id)[primary_key]
 
+            # Шаг 2 (лексикографическая очистка): фиксируем идеал и улучшаем сумму остальных 7 критериев,
+            # чтобы случайный альтернативный оптимум не испортил nadir-точку
             model2 = self._build_base_model(problem, ctx, is_relaxed=False)
             tol = LEX_TOL * max(1.0, abs(ideal_val))
             if is_min:
